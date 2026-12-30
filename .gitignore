@@ -44,3 +44,8 @@ node_modules/
 # Logs
 *.log
 >>>>>>> 476029e (feat: Street Football mini game - Nekketsu/Goal3 style)
+
+# Rust toolchain (cài cục bộ trong workspace để build WASM; không commit)
+.cargo/
+.rustup/
+rustup-init.exe

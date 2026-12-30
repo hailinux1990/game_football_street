@@ -3385,8 +3385,14 @@ function initGame() {
     }
 }
 
-if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initGame);
-} else {
-    initGame();
+function bootGame() {
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootGame);
+        return;
+    }
+    // Đợi module Rust (WASM) sẵn sàng trước khi dựng nhân vật 3D.
+    // Nếu WASM lỗi -> vẫn khởi động game (dùng fallback đồng bộ trong player_model).
+    const p = (window.FSChar ? window.FSChar.init() : Promise.resolve());
+    p.then(() => initGame()).catch(() => initGame());
 }
+bootGame();

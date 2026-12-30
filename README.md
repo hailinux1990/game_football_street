@@ -163,11 +163,23 @@ game_football/
 │   ├── entities.js         # Player class (có action/animation state), factory
 │   ├── field.js            # Field/sân bóng (toạ độ 2D của gameplay)
 │   ├── ai.js               # AI Manager
-│   ├── player_model.js     # MÔ HÌNH CẦU THỦ 3D: humanoid đầy đủ chân tay + animation
+│   ├── fs_char.js          # Loader + decoder cho js/fs_char.wasm (Rust -> WASM)
+│   ├── fs_char.wasm        # Module Rust biên dịch: sinh nhân vật chunky + khuôn mặt pixel
+│   ├── player_model.js     # MÔ HÌNH CẦU THỦ 3D: dựng mesh từ spec Rust + animation
 │   ├── render3d.js         # RENDERER 3D: sân, tường, khung thành, ánh sáng, camera
 │   ├── ui.js               # UI Manager
 │   └── main.js             # Game logic chính (update, draw, game loop)
+├── rust/
+│   └── fs_char.rs          # Mã nguồn Rust (không cần cargo): sinh spec nhân vật + khuôn mặt
 └── test/                   # Test harness (Node.js + Puppeteer)
+```
+
+### Build lại WASM (khi sửa `rust/fs_char.rs`)
+
+```bash
+rustc --target wasm32-unknown-unknown -C opt-level=z -C strip=debuginfo \
+  --crate-type=cdylib -C link-arg=--export-memory \
+  rust/fs_char.rs -o js/fs_char.wasm
 ```
 
 ### Kiến trúc 3D
@@ -176,6 +188,11 @@ game_football/
 - `render3d.js` ánh xạ `(x, y)` → `(x, 0, z)` trong không gian 3D và dựng toàn bộ cảnh.
 - `player_model.js` dựng cầu thủ theo hệ xương: `hips → torso → head/arms`, `hips → legs`,
   và cập nhật tư thế mỗi frame từ trạng thái (`speed`, `dirAngle`, `action`).
+- **Nhân vật kiểu Football Story do Rust sinh**: module `rust/fs_char.rs` biên dịch sang
+  `js/fs_char.wasm` (WebAssembly) sinh danh sách box chunky (đầu to, voxel) + khuôn mặt pixel
+  cho cầu thủ / trọng tài / khán giả. `js/fs_char.js` nạp và giải mã spec; `player_model.js`
+  dựng mesh theo spec nhưng **giữ nguyên hệ xương + animation** → gameplay & điều khiển
+  (bàn phím + tay cầm PS5) không thay đổi.
 - Hành động được kích hoạt từ gameplay: `tryShoot()` → `setAction('kick')`, `tryPass()` → `'pass'`,
   `trySkill()` → `'skill'`, tắc bóng → `'tackle'`, ghi bàn → `'celebrate'`, thủ môn → `'dive'`.
 

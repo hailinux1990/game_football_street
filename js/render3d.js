@@ -434,46 +434,62 @@
                 this.scene.add(roof);
             }
 
-            // ===== Khán giả: 2 InstancedMesh (thân + đầu) =====
+            // ===== Khán giả: InstancedMesh chunky (thân + đầu + tóc), màu/size từ Rust =====
             const COUNT = crowdPos.length;
-            const bodyGeo = new THREE.BoxGeometry(4.2, 8.5, 3.2);
-            const headGeo = new THREE.SphereGeometry(2.5, 6, 5);
-            headGeo.translate(0, 6.2, 0);          // đặt đầu lên trên thân
+            const bodyGeo = new THREE.BoxGeometry(4.4, 8.2, 3.4);
+            const headGeo = new THREE.BoxGeometry(6.0, 5.4, 5.0);
+            headGeo.translate(0, 7.0, 0);          // đầu to đặt trên thân (tỉ lệ chibi)
+            const hairGeo = new THREE.BoxGeometry(6.4, 2.4, 5.4);
+            hairGeo.translate(0, 9.4, 0);
             const bodyMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
             const headMat = new THREE.MeshLambertMaterial({ color: 0xf3c9a2 });
+            const hairMat = new THREE.MeshLambertMaterial({ color: 0x3c2415 });
 
             this.crowdBody = new THREE.InstancedMesh(bodyGeo, bodyMat, COUNT);
             this.crowdHead = new THREE.InstancedMesh(headGeo, headMat, COUNT);
-            this.crowdBody.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-            this.crowdHead.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-            this.crowdBody.userData.kind = 'crowd';
-            this.crowdHead.userData.kind = 'crowd';
-            this.crowdBody.frustumCulled = false;
-            this.crowdHead.frustumCulled = false;
+            this.crowdHair = new THREE.InstancedMesh(hairGeo, hairMat, COUNT);
+            for (const im of [this.crowdBody, this.crowdHead, this.crowdHair]) {
+                im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+                im.userData.kind = 'crowd';
+                im.frustumCulled = false;
+            }
 
-            const palette = ['#e94560', '#4ecdc4', '#ffd166', '#a06cd5', '#06d6a0', '#ffffff', '#ff8b3d', '#3d7bff'];
             const dummy = new THREE.Object3D();
             const col = new THREE.Color();
             this.crowdData = crowdPos;
             for (let i = 0; i < COUNT; i++) {
                 const c = crowdPos[i];
+                let bodyColor = 0xef476f, skinColor = 0xffd9b3, hairColor = 0x3c2415, bodyScale = 1;
+                if (window.FSChar && window.FSChar.ready) {
+                    try {
+                        const rc = window.FSChar.buildCrowd(i);
+                        bodyColor = rc.bodyColor; skinColor = rc.skinColor;
+                        hairColor = rc.hairColor; bodyScale = rc.bodyScale;
+                    } catch (e) { /* giữ màu mặc định */ }
+                }
+                c.bodyColor = bodyColor; c.skinColor = skinColor;
+                c.hairColor = hairColor; c.bodyScale = bodyScale;
+
                 dummy.position.set(c.x, c.y, c.z);
                 dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
-                dummy.scale.setScalar(0.85 + Math.random() * 0.35);
+                dummy.scale.setScalar(bodyScale);
                 dummy.updateMatrix();
                 this.crowdBody.setMatrixAt(i, dummy.matrix);
                 this.crowdHead.setMatrixAt(i, dummy.matrix);
-                this.crowdBody.setColorAt(i, col.set(palette[Math.floor(Math.random() * palette.length)]));
-                // màu da ngẫu nhiên
-                const skin = ['#f3c9a2', '#e6b183', '#d29a68', '#b87d4f', '#96603c'];
-                this.crowdHead.setColorAt(i, col.set(skin[Math.floor(Math.random() * skin.length)]));
+                this.crowdHair.setMatrixAt(i, dummy.matrix);
+                this.crowdBody.setColorAt(i, col.set(bodyColor));
+                this.crowdHead.setColorAt(i, col.set(skinColor));
+                this.crowdHair.setColorAt(i, col.set(hairColor));
             }
             this.crowdBody.instanceMatrix.needsUpdate = true;
             this.crowdHead.instanceMatrix.needsUpdate = true;
+            this.crowdHair.instanceMatrix.needsUpdate = true;
             if (this.crowdBody.instanceColor) this.crowdBody.instanceColor.needsUpdate = true;
             if (this.crowdHead.instanceColor) this.crowdHead.instanceColor.needsUpdate = true;
+            if (this.crowdHair.instanceColor) this.crowdHair.instanceColor.needsUpdate = true;
             this.scene.add(this.crowdBody);
             this.scene.add(this.crowdHead);
+            this.scene.add(this.crowdHair);
 
             this._crowdDummy = dummy;
             this.crowdJumpTimer = 0;
@@ -502,13 +518,15 @@
                 const jump = cheer ? Math.abs(Math.sin(t * 9 + c.phase)) * 6 * cheer : 0;
                 dummy.position.set(c.x, c.y + bob * 0.5 + jump, c.z);
                 dummy.rotation.set(0, c.phase, bob * 0.02);
-                dummy.scale.setScalar(0.85 + (i % 5) * 0.05);
+                dummy.scale.setScalar(c.bodyScale || 1);
                 dummy.updateMatrix();
                 this.crowdBody.setMatrixAt(i, dummy.matrix);
                 this.crowdHead.setMatrixAt(i, dummy.matrix);
+                if (this.crowdHair) this.crowdHair.setMatrixAt(i, dummy.matrix);
             }
             this.crowdBody.instanceMatrix.needsUpdate = true;
             this.crowdHead.instanceMatrix.needsUpdate = true;
+            if (this.crowdHair) this.crowdHair.instanceMatrix.needsUpdate = true;
         }
 
         // Khán đài bùng nổ (ghi bàn / hết trận)

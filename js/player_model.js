@@ -108,235 +108,175 @@
             this._build();
         }
 
-        // ---------- Dựng mô hình ----------
+        // ---------- Dựng mô hình (Football Story: chunky voxel, spec từ Rust/WASM) ----------
         _build() {
             const p = this.player;
-            const kit = KIT[this.team];
-            const seed = (p.playerNum || 3) % 6;
+            this._matCache = {};
 
-            this.matSkin = makeMat(SKIN_TONES[seed], { roughness: 0.62 });
-            this.matHair = makeMat(HAIR_COLORS[(seed + 2) % HAIR_COLORS.length], { roughness: 0.85 });
-            this.matShirt = makeMat(kit.shirt, { roughness: 0.62 });
-            this.matShirtDark = makeMat(kit.shirtDark, { roughness: 0.6 });
-            this.matShorts = makeMat(kit.shorts, { roughness: 0.66 });
-            this.matSocks = makeMat(kit.socks, { roughness: 0.7 });
-            this.matBoot = makeMat(BOOT_COLORS[(seed + 1) % BOOT_COLORS.length], { roughness: 0.42, metalness: 0.18 });
-            this.matTrim = makeMat(kit.trim, { roughness: 0.5 });
-            this.matDark = makeMat(0x14161c, { roughness: 0.5 });
+            // ---- spec hình học từ Rust (WASM); fallback JS nếu chưa sẵn sàng ----
+            let spec = null;
+            if (window.FSChar && window.FSChar.ready) {
+                try {
+                    spec = window.FSChar.buildPlayer(
+                        this._teamId(),
+                        p.playerNum || 0,
+                        (p.playerNum || 3) * 7919 + (p.hairStyle || 0) * 131 + (p.team === 'blue' ? 7 : 0),
+                        p.hairStyle || 0,
+                        p.role === 'goalkeeper' ? 1 : 0
+                    );
+                } catch (e) {
+                    console.error('FSChar.buildPlayer failed', e);
+                    spec = null;
+                }
+            }
+            if (!spec || !spec.boxes || !spec.boxes.length) spec = this._fallbackSpec();
 
-            // ---------- ROOT ----------
+            // ---- khuôn mặt pixel (texture RGBA) ----
+            this.faceTexture = null;
+            if (spec.face && spec.faceW && spec.faceH) {
+                const tex = new THREE.DataTexture(spec.face, spec.faceW, spec.faceH, THREE.RGBAFormat);
+                tex.minFilter = THREE.NearestFilter;
+                tex.magFilter = THREE.NearestFilter;
+                tex.colorSpace = THREE.SRGBColorSpace;
+                tex.needsUpdate = true;
+                this.faceTexture = tex;
+            }
+
+            // ---- bộ xương (cùng offset như bản cũ để animation giữ nguyên) ----
             this.body = new THREE.Group();
             this.group.add(this.body);
 
-            // ---------- HÔNG / QUẦN ----------
             this.hips = new THREE.Group();
             this.hips.position.y = 13.5;
             this.body.add(this.hips);
 
-            const pelvis = box(9.4, 4.0, 6.2, this.matShorts, 0, 2.0, 0);
-            this.hips.add(pelvis);
-            // sọc quần
-            const stripe = box(9.7, 0.7, 6.5, this.matTrim, 0, 3.6, 0);
-            this.hips.add(stripe);
-
-            // ---------- THÂN ----------
             this.torso = new THREE.Group();
-            this.torso.position.y = 4.0;         // đỉnh hông = eo
+            this.torso.position.y = 4.0;
             this.hips.add(this.torso);
 
-            // áo đấu (thuôn dần lên trên)
-            const waist = box(9.2, 3.0, 6.0, this.matShirt, 0, 1.5, 0);
-            this.torso.add(waist);
-            const chest = box(11.2, 5.4, 6.8, this.matShirt, 0, 5.6, 0);
-            this.torso.add(chest);
-            // vai/đệm vai
-            const shoulders = box(11.6, 1.5, 6.9, this.matShirtDark, 0, 8.1, 0);
-            this.torso.add(shoulders);
-            // sọc áo
-            const chestStripe = box(10.95, 0.8, 6.95, this.matTrim, 0, 6.6, 0);
-            this.torso.add(chestStripe);
-            // cổ áo
-            const collar = box(4.6, 1.0, 4.6, this.matShirtDark, 0, 8.95, 0);
-            this.torso.add(collar);
-
-            // Số áo phía sau lưng
-            const numTex = makeNumberTexture(p.playerNum || 0, '#ffffff');
-            const numMat = new THREE.MeshBasicMaterial({ map: numTex, transparent: true, depthWrite: false });
-            const numPlane = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 4.4), numMat);
-            numPlane.position.set(0, 5.4, -3.56);
-            numPlane.rotation.y = Math.PI;
-            this.torso.add(numPlane);
-
-            // ---------- ĐẦU ----------
             this.head = new THREE.Group();
             this.head.position.y = 9.0;
             this.torso.add(this.head);
 
-            const neck = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.6, 1.8, 10), this.matSkin);
-            neck.position.y = 0.5;
-            neck.castShadow = true;
-            this.head.add(neck);
-
-            const headMesh = new THREE.Mesh(new THREE.SphereGeometry(3.5, 20, 16), this.matSkin);
-            headMesh.position.y = 3.9;
-            headMesh.scale.set(1.0, 1.06, 0.96);
-            headMesh.castShadow = true;
-            this.head.add(headMesh);
-
-            // tai
-            [-1, 1].forEach(s => {
-                const ear = new THREE.Mesh(new THREE.SphereGeometry(0.85, 8, 6), this.matSkin);
-                ear.position.set(s * 3.35, 3.9, 0.2);
-                ear.scale.set(0.6, 1, 0.8);
-                this.head.add(ear);
-            });
-
-            // mắt + lông mày + miệng (mặt hướng +Z)
-            [-1, 1].forEach(s => {
-                const eye = new THREE.Mesh(new THREE.SphereGeometry(0.52, 8, 8), this.matDark);
-                eye.position.set(s * 1.35, 4.15, 3.05);
-                eye.scale.set(0.85, 1.0, 0.6);
-                this.head.add(eye);
-                const brow = box(1.5, 0.32, 0.3, this.matHair, s * 1.4, 5.0, 3.1);
-                this.head.add(brow);
-            });
-            const mouth = box(1.25, 0.28, 0.3, makeMat(0x7a3a34, { roughness: 0.8 }), 0, 2.75, 3.2);
-            this.head.add(mouth);
-            const nose = box(0.55, 0.7, 0.6, new THREE.MeshStandardMaterial({ color: new THREE.Color(SKIN_TONES[seed]).multiplyScalar(0.92), roughness: 0.6 }), 0, 3.4, 3.35);
-            this.head.add(nose);
-
-            // tóc theo kiểu (hairStyle 0=spiky, 1=bowl, 2=flat)
-            const style = (p.hairStyle || 0) % 3;
-            const capGeo = new THREE.SphereGeometry(3.62, 18, 12, 0, Math.PI * 2, 0, Math.PI * (style === 2 ? 0.42 : 0.56));
-            const cap = new THREE.Mesh(capGeo, this.matHair);
-            cap.position.y = 3.95;
-            cap.castShadow = true;
-            this.head.add(cap);
-            if (style === 0) {
-                // tóc dựng (spiky)
-                for (let i = 0; i < 7; i++) {
-                    const a = (i / 7) * Math.PI * 2;
-                    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.95, 3.0, 6), this.matHair);
-                    spike.position.set(Math.cos(a) * 2.1, 6.6 + Math.sin(i * 1.7) * 0.35, Math.sin(a) * 2.0);
-                    spike.rotation.z = Math.cos(a) * 0.5;
-                    spike.rotation.x = -Math.sin(a) * 0.5;
-                    spike.castShadow = true;
-                    this.head.add(spike);
-                }
-            } else if (style === 1) {
-                // tóc bowl (mái bằng)
-                const fringe = new THREE.Mesh(new THREE.SphereGeometry(3.5, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.75), this.matHair);
-                fringe.position.y = 3.6;
-                fringe.scale.set(1.02, 1.0, 1.02);
-                this.head.add(fringe);
-            } else {
-                // tóc ngắn mái lệch
-                const back = box(6.6, 3.0, 1.4, this.matHair, 0, 4.6, -2.6);
-                this.head.add(back);
-                const part = box(5.2, 1.0, 2.0, this.matHair, 0.6, 6.3, 2.0);
-                this.head.add(part);
-            }
-
-            // ---------- TAY ----------
-            this.armL = this._buildArm(-1);
-            this.armR = this._buildArm(1);
+            this.armL = this._makeLimb('arm', -1);
+            this.armR = this._makeLimb('arm', 1);
             this.torso.add(this.armL);
             this.torso.add(this.armR);
 
-            // ---------- CHÂN ----------
-            this.legL = this._buildLeg(-1);
-            this.legR = this._buildLeg(1);
+            this.legL = this._makeLimb('leg', -1);
+            this.legR = this._makeLimb('leg', 1);
             this.hips.add(this.legL);
             this.hips.add(this.legR);
 
-            this.group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.userData.kind = 'player'; } });
+            const jointMap = {
+                0: this.hips,
+                1: this.torso,
+                2: this.head,
+                3: this.armL, 4: this.armL.userData.elbow,
+                5: this.armR, 6: this.armR.userData.elbow,
+                7: this.legL, 8: this.legL.userData.knee, 9: this.legL.userData.ankle,
+                10: this.legR, 11: this.legR.userData.knee, 12: this.legR.userData.ankle
+            };
+
+            // ---- dựng từng box theo spec ----
+            for (const bx of spec.boxes) {
+                const parent = jointMap[bx.joint];
+                if (!parent) continue;
+                if (bx.flags & 4) {
+                    // mặt phẳng khuôn mặt (unlit, texture pixel)
+                    if (!this.faceTexture) continue;
+                    const faceMesh = new THREE.Mesh(
+                        new THREE.PlaneGeometry(bx.sx, bx.sy),
+                        new THREE.MeshBasicMaterial({ map: this.faceTexture, transparent: true, depthWrite: false })
+                    );
+                    faceMesh.position.set(bx.ox, bx.oy, bx.oz);
+                    faceMesh.rotation.set(bx.rx, bx.ry, bx.rz);
+                    faceMesh.userData.kind = 'player';
+                    parent.add(faceMesh);
+                    continue;
+                }
+                const mesh = new THREE.Mesh(new THREE.BoxGeometry(bx.sx, bx.sy, bx.sz), this._mat(bx.color));
+                mesh.position.set(bx.ox, bx.oy, bx.oz);
+                mesh.rotation.set(bx.rx, bx.ry, bx.rz);
+                mesh.castShadow = !!(bx.flags & 1);
+                mesh.receiveShadow = !!(bx.flags & 2);
+                mesh.userData.kind = 'player';
+                parent.add(mesh);
+            }
+
+            // ---- số áo sau lưng ----
+            this._addNumber(p);
         }
 
-        _buildArm(side) {
-            // Pivot ở vai; tay buông xuống theo trục -Y
-            const arm = new THREE.Group();
-            arm.position.set(side * 6.5, 7.7, 0);
-
-            const upper = new THREE.Mesh(new THREE.CapsuleGeometry(1.15, 3.6, 6, 10), this.matSkin);
-            upper.position.y = -2.9;
-            upper.castShadow = true;
-            arm.add(upper);
-
-            // ống tay áo
-            const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.35, 2.6, 10), this.matShirt);
-            sleeve.position.y = -1.35;
-            sleeve.castShadow = true;
-            arm.add(sleeve);
-
-            const elbow = new THREE.Group();
-            elbow.position.y = -5.9;
-            arm.add(elbow);
-
-            const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.95, 3.0, 6, 10), this.matSkin);
-            fore.position.y = -2.4;
-            fore.castShadow = true;
-            elbow.add(fore);
-
-            const hand = new THREE.Mesh(new THREE.SphereGeometry(1.05, 10, 8), this.matSkin);
-            hand.position.y = -4.8;
-            hand.scale.set(0.85, 1.15, 0.8);
-            hand.castShadow = true;
-            elbow.add(hand);
-
-            arm.userData.elbow = elbow;
-            return arm;
+        _teamId() {
+            const t = this.player.team;
+            return t === 'blue' ? 1 : (t === 'ref' ? 2 : 0);
         }
 
-        _buildLeg(side) {
-            const leg = new THREE.Group();
-            leg.position.set(side * 3.0, 0, 0);        // gắn vào hips (y=13.5)
+        // Cache vật liệu phẳng (Lambert) theo màu -> giảm thay đổi draw state.
+        _mat(color) {
+            const key = (color & 0xffffff).toString(16).padStart(6, '0');
+            if (!this._matCache[key]) {
+                this._matCache[key] = new THREE.MeshLambertMaterial({ color: color & 0xffffff });
+            }
+            return this._matCache[key];
+        }
 
-            // đùi
-            const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(1.42, 3.3, 6, 10), this.matSkin);
-            thigh.position.y = -3.2;
-            thigh.castShadow = true;
-            leg.add(thigh);
-            // ống quần
-            const shortsLeg = new THREE.Mesh(new THREE.CylinderGeometry(1.72, 1.58, 3.0, 10), this.matShorts);
-            shortsLeg.position.y = -1.3;
-            shortsLeg.castShadow = true;
-            leg.add(shortsLeg);
+        // Tạo chi (tay/chân) rỗng với pivot khuỷu/gối/cổ chân đúng vị trí animation cũ.
+        _makeLimb(kind, side) {
+            const limb = new THREE.Group();
+            if (kind === 'arm') {
+                limb.position.set(side * 6.5, 7.7, 0);
+                const elbow = new THREE.Group();
+                elbow.position.y = -5.9;
+                limb.add(elbow);
+                limb.userData.elbow = elbow;
+            } else {
+                limb.position.set(side * 3.0, 0, 0);
+                const knee = new THREE.Group();
+                knee.position.y = -6.5;
+                limb.add(knee);
+                const ankle = new THREE.Group();
+                ankle.position.y = -4.8;
+                knee.add(ankle);
+                limb.userData.knee = knee;
+                limb.userData.ankle = ankle;
+            }
+            return limb;
+        }
 
-            // gối
-            const knee = new THREE.Group();
-            knee.position.y = -6.5;
-            leg.add(knee);
+        _addNumber(p) {
+            const num = p.playerNum || 0;
+            if (!num) return; // trọng tài (số 0) không cần số áo
+            const tex = makeNumberTexture(num, '#ffffff');
+            const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false });
+            const plane = new THREE.Mesh(new THREE.PlaneGeometry(4.0, 4.0), mat);
+            plane.position.set(0, 3.8, -3.85);
+            plane.rotation.y = Math.PI;
+            plane.userData.kind = 'player';
+            this.torso.add(plane);
+        }
 
-            // bắp chân + tất
-            const shin = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.05, 4.6, 10), this.matSocks);
-            shin.position.y = -2.4;
-            shin.castShadow = true;
-            knee.add(shin);
-            const sockTop = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.35, 0.7, 10), this.matTrim);
-            sockTop.position.y = -0.15;
-            knee.add(sockTop);
-
-            // cổ chân
-            const ankle = new THREE.Group();
-            ankle.position.y = -4.8;
-            knee.add(ankle);
-
-            // giày
-            const shoe = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.5, 5.6), this.matBoot);
-            shoe.position.set(0, -0.75, 1.1);
-            shoe.castShadow = true;
-            ankle.add(shoe);
-            const toe = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.0, 1.4), this.matBoot);
-            toe.position.set(0, -0.95, 3.9);
-            toe.castShadow = true;
-            ankle.add(toe);
-            const sole = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.35, 5.9), this.matDark);
-            sole.position.set(0, -1.35, 1.15);
-            ankle.add(sole);
-
-            leg.userData.knee = knee;
-            leg.userData.ankle = ankle;
-            return leg;
+        // Fallback đồng bộ (khi WASM chưa kịp tải / lỗi): nhân vật chunky tối giản.
+        _fallbackSpec() {
+            const teamId = this._teamId();
+            const shirt = teamId === 1 ? 0x2f9ce8 : (teamId === 2 ? 0x1f2330 : 0xef476f);
+            const shorts = teamId === 1 ? 0x1f2a44 : (teamId === 2 ? 0x15181f : 0x2b1e3a);
+            const skin = 0xffd9b3;
+            const boxes = [];
+            const B = (joint, sx, sy, sz, ox, oy, oz, color) => boxes.push({ joint, flags: 1, sx, sy, sz, ox, oy, oz, rx: 0, ry: 0, rz: 0, color });
+            B(0, 10.2, 4.4, 6.8, 0, 2, 0, shorts);
+            B(1, 10.4, 9.2, 7.2, 0, 3.8, 0, shirt);
+            B(2, 8.8, 7.4, 8.4, 0, 3.4, 0, skin);
+            B(7, 3.6, 6.6, 4.4, 0, -3.25, 0, shorts);
+            B(10, 3.6, 6.6, 4.4, 0, -3.25, 0, shorts);
+            B(8, 3.1, 5.0, 3.9, 0, -2.4, 0, shirt);
+            B(11, 3.1, 5.0, 3.9, 0, -2.4, 0, shirt);
+            B(9, 3.5, 2.3, 6.4, 0, -0.8, 0.9, 0x101418);
+            B(12, 3.5, 2.3, 6.4, 0, -0.8, 0.9, 0x101418);
+            B(3, 2.8, 5.2, 3.0, 0, -2.9, 0, skin);
+            B(5, 2.8, 5.2, 3.0, 0, -2.9, 0, skin);
+            return { boxCount: boxes.length, faceW: 0, faceH: 0, face: null, boxes };
         }
 
         // ---------- Cập nhật animation ----------
