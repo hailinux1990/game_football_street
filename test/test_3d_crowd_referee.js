@@ -221,7 +221,8 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const cheer = await page.evaluate(() => {
         const g = window.game;
         g.state = 'playing';
-        g.ball.pos = new Vector2(g.field.x + g.field.width - 12, g.field.y + g.field.height / 2);
+        g.ball.pos = new Vector2(g.field.x + g.field.width + 5, g.field.y + g.field.height / 2);
+        g.ball.height = 0; g.ball.heightVel = 0;
         g.checkGoal();
         const jump = g.renderer3d.crowdJumpTimer || 0;
         const banner = document.getElementById('match-banner').textContent;

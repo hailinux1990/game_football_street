@@ -1900,10 +1900,18 @@ class Game {
                 ball.vel.y *= -0.7;
             }
 
-            // ===== Chốt an toàn: bóng không bao giờ vượt hẳn ra ngoài đường biên =====
-            // (bàn thắng đã được nhận ở vạch goalDepth trước đó nên không bị ảnh hưởng)
-            if (ball.pos.x < f.x) { ball.pos.x = f.x; if (ball.vel.x < 0) ball.vel.x *= -0.6; }
-            if (ball.pos.x > f.x + f.width) { ball.pos.x = f.x + f.width; if (ball.vel.x > 0) ball.vel.x *= -0.6; }
+            // ===== Chốt an toàn: bóng chỉ được vượt đường biên khi thực sự vào khung thành,
+            // đi sâu vào lưới tối đa goalDepth rồi dội ra. (Bàn thắng được xét riêng ở
+            // checkGoal khi bóng vượt hẳn vạch khung thành.)
+            const netDepth = this.goalDepth || 34;
+            if (ball.pos.x > f.x + f.width + netDepth) {
+                ball.pos.x = f.x + f.width + netDepth;
+                if (ball.vel.x > 0) ball.vel.x *= -0.4;
+            }
+            if (ball.pos.x < f.x - netDepth) {
+                ball.pos.x = f.x - netDepth;
+                if (ball.vel.x < 0) ball.vel.x *= -0.4;
+            }
             if (ball.pos.y < f.y) { ball.pos.y = f.y; if (ball.vel.y < 0) ball.vel.y *= -0.6; }
             if (ball.pos.y > f.y + f.height) { ball.pos.y = f.y + f.height; if (ball.vel.y > 0) ball.vel.y *= -0.6; }
 
@@ -2106,27 +2114,29 @@ class Game {
         if (this.state !== GameState.PLAYING) return;
         if ((this._goalBlockTimer || 0) > 0) return;
         const f = this.field;
-        const b = this.ball.pos;
+        const ball = this.ball;
+        const bp = ball.pos;
+        const bR = ball.radius;
         const centerY = f.y + f.height / 2;
         const goalHalf = this.goalHeight / 2;
-        const goalDepth = 30;
 
-        const inGoalY = Math.abs(b.y - centerY) < goalHalf;
+        // Bóng phải nằm TRỌN trong khẩu độ (giữa hai cột dọc)
+        if (Math.abs(bp.y - centerY) >= goalHalf - bR) return;
 
-        if (!inGoalY) return;
-        // Bóng bay quá cao (vượt xà ngang) thì không tính bàn
+        // Bóng không được bay cao hơn xà ngang
         const barH = this.goalBarHeight || Math.round(this.goalHeight * 0.45);
-        if ((this.ball.height || 0) * 0.8 > barH - this.ball.radius * 0.5) return;
+        if ((ball.height || 0) * 0.8 > barH - bR * 0.5) return;
 
+        // Chỉ tính bàn khi bóng THỰC SỰ vượt hẳn vạch khung thành (tâm bóng đã vào trong lưới)
         // Right goal → RED scores (Red attacks right)
-        if (b.x > f.x + f.width - goalDepth) {
+        if (bp.x > f.x + f.width) {
             this.redScore++;
             this.audio.playNet();
             this.celebration('red', 'ĐỎ GHI BÀN!');
             this.audio.playGoal();
         }
         // Left goal → BLUE scores
-        else if (b.x < f.x + goalDepth) {
+        else if (bp.x < f.x) {
             this.blueScore++;
             this.audio.playNet();
             this.celebration('blue', 'XANH GHI BÀN!');
