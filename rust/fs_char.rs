@@ -40,7 +40,8 @@ const F_RECV: u8 = 2;   // receive shadow
 const F_FACE: u8 = 4;   // textured face plane (unlit, transparent)
 
 // ---- global result buffer (single-threaded WASM, safe in practice) ----
-const BUF_LEN: usize = 65536;
+// 1 MiB: đủ cho texture sky 256x512x4 (512 KiB) + spec nhân vật (~3 KiB).
+const BUF_LEN: usize = 1048576;
 static mut BUF: [u8; BUF_LEN] = [0u8; BUF_LEN];
 static mut LEN: usize = 0;
 
@@ -57,6 +58,10 @@ fn push_u32(v: &mut Vec<u8>, x: u32) {
 }
 #[inline]
 fn push_f32(v: &mut Vec<u8>, x: f32) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
+#[inline]
+fn push_f64(v: &mut Vec<u8>, x: f64) {
     v.extend_from_slice(&x.to_le_bytes());
 }
 
@@ -349,6 +354,289 @@ fn build_crowd(index: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
+// cozy day sky (256x512 RGBA): blue->white gradient + cartoon sun + fluffy clouds
+// ---------------------------------------------------------------------------
+const SKY_W: usize = 256;
+const SKY_H: usize = 512;
+
+fn sky_put(px: &mut [u8], x: usize, y: usize, c: u32, a: u8) {
+    if x >= SKY_W || y >= SKY_H {
+        return;
+    }
+    let i = (y * SKY_W + x) * 4;
+    px[i] = ((c >> 16) & 0xff) as u8;
+    px[i + 1] = ((c >> 8) & 0xff) as u8;
+    px[i + 2] = (c & 0xff) as u8;
+    px[i + 3] = a;
+}
+
+fn lerp_color(a: u32, b: u32, t: f32) -> u32 {
+    let t = if t < 0.0 {
+        0.0
+    } else if t > 1.0 {
+        1.0
+    } else {
+        t
+    };
+    let ar = ((a >> 16) & 0xff) as f32;
+    let ag = ((a >> 8) & 0xff) as f32;
+    let ab = (a & 0xff) as f32;
+    let br = ((b >> 16) & 0xff) as f32;
+    let bg = ((b >> 8) & 0xff) as f32;
+    let bb = (b & 0xff) as f32;
+    let r = (ar + (br - ar) * t) as u8;
+    let g = (ag + (bg - ag) * t) as u8;
+    let bl = (ab + (bb - ab) * t) as u8;
+    ((r as u32) << 16) | ((g as u32) << 8) | (bl as u32)
+}
+
+fn sky_rgba() -> Vec<u8> {
+    let mut px = vec![0u8; SKY_W * SKY_H * 4];
+
+    // vertical gradient: zenith blue -> horizon near-white
+    let last = (SKY_H - 1) as f32;
+    for y in 0..SKY_H {
+        let t = y as f32 / last;
+        let c = if t < 0.5 {
+            lerp_color(0x3d9be9, 0x9fd8ff, t / 0.5)
+        } else {
+            lerp_color(0x9fd8ff, 0xeaf6ff, (t - 0.5) / 0.5)
+        };
+        for x in 0..SKY_W {
+            sky_put(&mut px, x, y, c, 255);
+        }
+    }
+
+    // cartoon sun (warm, near horizon)
+    let (sx, sy, sr) = (200.0f32, 168.0f32, 34.0f32);
+    for y in 0..SKY_H {
+        for x in 0..SKY_W {
+            let dx = x as f32 - sx;
+            let dy = y as f32 - sy;
+            if dx * dx + dy * dy < sr * sr {
+                sky_put(&mut px, x, y, 0xfff3b0, 255);
+            }
+        }
+    }
+
+    // fluffy clouds
+    let clouds: [(f32, f32, f32, f32); 6] = [
+        (36.0, 130.0, 40.0, 15.0),
+        (108.0, 205.0, 52.0, 19.0),
+        (178.0, 120.0, 34.0, 14.0),
+        (236.0, 270.0, 46.0, 17.0),
+        (66.0, 330.0, 58.0, 21.0),
+        (160.0, 400.0, 42.0, 16.0),
+    ];
+    for (cx, cy, rx, ry) in clouds {
+        for y in 0..SKY_H {
+            for x in 0..SKY_W {
+                let dx = (x as f32 - cx) / rx;
+                let dy = (y as f32 - cy) / ry;
+                if dx * dx + dy * dy < 1.0 {
+                    sky_put(&mut px, x, y, 0xffffff, 255);
+                }
+            }
+        }
+    }
+
+    px
+}
+
+// ---------------------------------------------------------------------------
+// ball physics (port of updateBall + checkGoalFrame trong main.js)
+// events bitmask: 1=post, 2=bar, 4=wallX, 8=wallY
+// ---------------------------------------------------------------------------
+#[allow(clippy::too_many_arguments)]
+fn physics_step(
+    mut x: f64,
+    mut y: f64,
+    mut vx: f64,
+    mut vy: f64,
+    mut height: f64,
+    mut height_vel: f64,
+    b_r: f64,
+    dt: f64,
+    fx: f64,
+    fy: f64,
+    fw: f64,
+    fh: f64,
+    goal_half: f64,
+    bar_h: f64,
+    net_depth: f64,
+    post_r: f64,
+    mut bar_hit_cd: f64,
+    mut goal_block_timer: f64,
+) -> (f64, f64, f64, f64, f64, f64, f64, f64, u32) {
+    let mut events: u32 = 0;
+
+    // friction (2 phép nhân riêng để khớp JS từng ULP)
+    vx *= 0.985;
+    vy *= 0.985;
+    vx *= 0.99;
+    vy *= 0.99;
+
+    // độ cao bóng bổng
+    if height > 0.0 || height_vel > 0.0 {
+        height += height_vel * dt * 60.0;
+        height_vel -= 0.42 * dt * 60.0;
+        if height <= 0.0 {
+            height = 0.0;
+            if height_vel < -2.5 {
+                height_vel = -height_vel * 0.35;
+            } else {
+                height_vel = 0.0;
+            }
+            vx *= 0.92;
+            vy *= 0.92;
+        }
+        if height > 130.0 {
+            height = 130.0;
+            height_vel = 0.0;
+        }
+    }
+
+    // move
+    x += vx * dt * 60.0;
+    y += vy * dt * 60.0;
+
+    // stop very slow balls
+    if (vx * vx + vy * vy).sqrt() < 0.1 {
+        vx = 0.0;
+        vy = 0.0;
+    }
+
+    // ===== cột dọc & xà ngang =====
+    bar_hit_cd = (bar_hit_cd - dt).max(0.0);
+    goal_block_timer = (goal_block_timer - dt).max(0.0);
+    if bar_hit_cd <= 0.0 {
+        let cz = fy + fh / 2.0;
+        let center_y3 = b_r + height * 0.8;
+        let near_l = (x - fx).abs() < b_r + post_r + 4.0;
+        let near_r = (x - (fx + fw)).abs() < b_r + post_r + 4.0;
+
+        'gframe: {
+            for gx in [fx, fx + fw] {
+                for sgn in [-1.0f64, 1.0f64] {
+                    let py = cz + sgn * goal_half;
+                    let dx = x - gx;
+                    let dy = y - py;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d < b_r + post_r && center_y3 - b_r < bar_h {
+                        let mut nx = if d > 0.001 {
+                            dx / d
+                        } else if gx < fx + 1.0 {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        let ny = if d > 0.001 { dy / d } else { 0.0 };
+                        if gx < fx + 1.0 {
+                            nx = nx.abs();
+                            if nx == 0.0 {
+                                nx = 1.0;
+                            }
+                        } else {
+                            nx = -nx.abs();
+                            if nx == 0.0 {
+                                nx = -1.0;
+                            }
+                        }
+                        x = gx + nx * (b_r + post_r + 0.6);
+                        y = py + ny * (b_r + post_r + 0.6);
+                        x = x.max(fx + 2.0).min(fx + fw - 2.0);
+                        y = y.max(fy + 2.0).min(fy + fh - 2.0);
+                        let vn = vx * nx + vy * ny;
+                        vx = (vx - 2.0 * vn * nx) * 0.68;
+                        vy = (vy - 2.0 * vn * ny) * 0.68;
+                        bar_hit_cd = 0.22;
+                        goal_block_timer = 0.3;
+                        events |= 1;
+                        break 'gframe;
+                    }
+                }
+                let near_line = if gx < fx + 1.0 { near_l } else { near_r };
+                if near_line
+                    && (y - cz).abs() < goal_half + b_r
+                    && (center_y3 - bar_h).abs() < b_r + post_r * 0.8
+                {
+                    let out_dir = if gx < fx + 1.0 { 1.0 } else { -1.0 };
+                    x = gx + out_dir * (b_r + 10.0);
+                    vx = -vx * 0.55;
+                    vy = vy * 0.7;
+                    height = 1.5f64.max(height * 0.55);
+                    height_vel = -(2.2f64.max(height_vel.abs() * 0.5));
+                    bar_hit_cd = 0.25;
+                    goal_block_timer = 0.35;
+                    events |= 2;
+                    break 'gframe;
+                }
+            }
+        }
+    }
+
+    // ===== va chạm tường bao =====
+    let cz = fy + fh / 2.0;
+    let in_goal_y = (y - cz).abs() < goal_half;
+    let over_bar = height * 0.8 > bar_h - b_r * 0.5;
+    let margin = 6.0;
+    if x < fx + margin {
+        if !in_goal_y || over_bar {
+            x = fx + margin;
+            events |= 4;
+            vx *= -0.7;
+        }
+    }
+    if x > fx + fw - margin {
+        if !in_goal_y || over_bar {
+            x = fx + fw - margin;
+            events |= 4;
+            vx *= -0.7;
+        }
+    }
+    if y < fy + margin {
+        y = fy + margin;
+        events |= 8;
+        vy *= -0.7;
+    }
+    if y > fy + fh - margin {
+        y = fy + fh - margin;
+        events |= 8;
+        vy *= -0.7;
+    }
+
+    // ===== chốt an toàn (vào lưới + biên y) =====
+    if x > fx + fw + net_depth {
+        x = fx + fw + net_depth;
+        if vx > 0.0 {
+            vx *= -0.4;
+        }
+    }
+    if x < fx - net_depth {
+        x = fx - net_depth;
+        if vx < 0.0 {
+            vx *= -0.4;
+        }
+    }
+    if y < fy {
+        y = fy;
+        if vy < 0.0 {
+            vy *= -0.6;
+        }
+    }
+    if y > fy + fh {
+        y = fy + fh;
+        if vy > 0.0 {
+            vy *= -0.6;
+        }
+    }
+
+    (
+        x, y, vx, vy, height, height_vel, bar_hit_cd, goal_block_timer, events,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // WASM exports
 // ---------------------------------------------------------------------------
 fn set_result(v: Vec<u8>) -> u32 {
@@ -369,6 +657,60 @@ pub extern "C" fn fs_build_player(team: u32, num: u32, seed: u32, hair: u32, rol
 #[no_mangle]
 pub extern "C" fn fs_build_crowd(index: u32) -> u32 {
     set_result(build_crowd(index))
+}
+
+#[no_mangle]
+pub extern "C" fn fs_sky() -> u32 {
+    set_result(sky_rgba())
+}
+
+#[no_mangle]
+pub extern "C" fn fs_sky_w() -> u32 {
+    SKY_W as u32
+}
+
+#[no_mangle]
+pub extern "C" fn fs_sky_h() -> u32 {
+    SKY_H as u32
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn fs_physics_step(
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    height: f64,
+    height_vel: f64,
+    radius: f64,
+    dt: f64,
+    fx: f64,
+    fy: f64,
+    fw: f64,
+    fh: f64,
+    goal_half: f64,
+    bar_h: f64,
+    net_depth: f64,
+    post_r: f64,
+    bar_hit_cd: f64,
+    goal_block_timer: f64,
+) -> u32 {
+    let (x, y, vx, vy, height, height_vel, bar_hit_cd, goal_block_timer, events) = physics_step(
+        x, y, vx, vy, height, height_vel, radius, dt, fx, fy, fw, fh, goal_half, bar_h, net_depth,
+        post_r, bar_hit_cd, goal_block_timer,
+    );
+    let mut v: Vec<u8> = Vec::with_capacity(68);
+    push_f64(&mut v, x);
+    push_f64(&mut v, y);
+    push_f64(&mut v, vx);
+    push_f64(&mut v, vy);
+    push_f64(&mut v, height);
+    push_f64(&mut v, height_vel);
+    push_f64(&mut v, bar_hit_cd);
+    push_f64(&mut v, goal_block_timer);
+    push_u32(&mut v, events);
+    set_result(v)
 }
 
 #[no_mangle]

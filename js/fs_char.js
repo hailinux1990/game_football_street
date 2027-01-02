@@ -63,6 +63,42 @@
             };
         },
 
+        // Bầu trời ban ngày kiểu Football Story (RGBA), copy khỏi bộ nhớ WASM.
+        buildSky() {
+            const ex = this.instance.exports;
+            ex.fs_sky();
+            const w = ex.fs_sky_w(), h = ex.fs_sky_h();
+            const b = this._readResult();
+            const data = new Uint8ClampedArray(w * h * 4);
+            data.set(b.subarray(0, data.length));
+            return { width: w, height: h, data };
+        },
+
+        // Vật lý bóng (Rust): nhận trạng thái + tham số, trả trạng thái mới + events.
+        physicsStep(input) {
+            const ex = this.instance.exports;
+            ex.fs_physics_step(
+                input.x, input.y, input.vx, input.vy,
+                input.height, input.heightVel, input.radius, input.dt,
+                input.fx, input.fy, input.fw, input.fh,
+                input.goalHalf, input.barH, input.netDepth, input.postR,
+                input.barHitCd, input.goalBlockTimer
+            );
+            const b = new Uint8Array(this.memory.buffer, ex.fs_result_ptr(), ex.fs_result_len());
+            const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+            return {
+                x: dv.getFloat64(0, true),
+                y: dv.getFloat64(8, true),
+                vx: dv.getFloat64(16, true),
+                vy: dv.getFloat64(24, true),
+                height: dv.getFloat64(32, true),
+                heightVel: dv.getFloat64(40, true),
+                barHitCd: dv.getFloat64(48, true),
+                goalBlockTimer: dv.getFloat64(56, true),
+                events: dv.getUint32(64, true)
+            };
+        },
+
         _decodePlayer(b) {
             const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
             const magic = dv.getUint32(0, true);

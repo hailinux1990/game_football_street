@@ -1828,92 +1828,27 @@ class Game {
 
         // Physics
         if (ball.hasPhysics) {
-            // Friction
-            ball.vel.mul(0.985);
-            // Gravity-ish wobble
-            ball.vel.mul(0.99);
-
-            // --- Độ cao bóng (chuyền bóng bổng): bay theo quỹ đạo parabol rồi rơi xuống ---
-            if (ball.height > 0 || ball.heightVel > 0) {
-                ball.height += ball.heightVel * dt * 60;
-                ball.heightVel -= 0.42 * dt * 60;          // trọng lực
-                if (ball.height <= 0) {
-                    ball.height = 0;
-                    // nảy nhẹ khi chạm đất rồi lăn tiếp
-                    if (ball.heightVel < -2.5) ball.heightVel = -ball.heightVel * 0.35;
-                    else ball.heightVel = 0;
-                    ball.vel.mul(0.92);
-                }
-                if (ball.height > 130) { ball.height = 130; ball.heightVel = 0; }
-            }
-
-            // Move
-            ball.pos.x += ball.vel.x * dt * 60;
-            ball.pos.y += ball.vel.y * dt * 60;
-
-            // Stop very slow balls
-            if (ball.vel.mag() < 0.1) {
-                ball.vel = new Vector2(0, 0);
-            }
-
-            // ===== CỘT DỌC & XÀ NGANG (khung thành) =====
-            this.checkGoalFrame(dt);
-
-            // Wall collisions
-            const f = this.field;
-            const margin = 6;
-            const leftGoalY = f.y + f.height / 2;
-            const goalHalf = this.goalHeight / 2;
-
-            // Check if within goal vertical range
-            const inGoalY = Math.abs(ball.pos.y - leftGoalY) < goalHalf;
-            // Bóng bay cao hơn xà ngang thì coi như đập vào tường phía trên khung thành
-            // (vẫn bật lại, không bay ra ngoài sân)
-            const barHH = this.goalBarHeight || Math.round(this.goalHeight * 0.45);
-            const overBar = (ball.height || 0) * 0.8 > barHH - ball.radius * 0.5;
-
-            // Left/Right walls (bounce unless in goal area)
+            // Sound throttle (không phải vật lý, giữ ở JS)
             this._wallSoundCd = Math.max(0, (this._wallSoundCd || 0) - dt);
-            if (ball.pos.x < f.x + margin) {
-                if (!inGoalY || overBar) {
-                    ball.pos.x = f.x + margin;
-                    this.bounceWallSound(ball, 'x');
-                    ball.vel.x *= -0.7;
-                }
-            }
-            if (ball.pos.x > f.x + f.width - margin) {
-                if (!inGoalY || overBar) {
-                    ball.pos.x = f.x + f.width - margin;
-                    this.bounceWallSound(ball, 'x');
-                    ball.vel.x *= -0.7;
-                }
-            }
-            // Top/Bottom walls
-            if (ball.pos.y < f.y + margin) {
-                ball.pos.y = f.y + margin;
-                this.bounceWallSound(ball, 'y');
-                ball.vel.y *= -0.7;
-            }
-            if (ball.pos.y > f.y + f.height - margin) {
-                ball.pos.y = f.y + f.height - margin;
-                this.bounceWallSound(ball, 'y');
-                ball.vel.y *= -0.7;
-            }
 
-            // ===== Chốt an toàn: bóng chỉ được vượt đường biên khi thực sự vào khung thành,
-            // đi sâu vào lưới tối đa goalDepth rồi dội ra. (Bàn thắng được xét riêng ở
-            // checkGoal khi bóng vượt hẳn vạch khung thành.)
-            const netDepth = this.goalDepth || 34;
-            if (ball.pos.x > f.x + f.width + netDepth) {
-                ball.pos.x = f.x + f.width + netDepth;
-                if (ball.vel.x > 0) ball.vel.x *= -0.4;
+            // Vật lý bóng chạy bằng Rust/WASM (fallback JS) — trả về sự kiện va chạm
+            const events = this._stepBallPhysics(ball, dt);
+
+            // Hiệu ứng theo sự kiện va chạm
+            if (events & 1) {
+                this.audio.playPost();
+                this.particles.emit(ball.pos.x, ball.pos.y, '#ffffff', 7, { speed: 6 });
+                this.camera.shake(3.5, 0.14);
+                this._frameHit = 'post';
             }
-            if (ball.pos.x < f.x - netDepth) {
-                ball.pos.x = f.x - netDepth;
-                if (ball.vel.x < 0) ball.vel.x *= -0.4;
+            if (events & 2) {
+                this.audio.playCrossbar();
+                this.particles.emit(ball.pos.x, ball.pos.y, '#ffffff', 9, { speed: 7 });
+                this.camera.shake(4.5, 0.18);
+                this._frameHit = 'bar';
             }
-            if (ball.pos.y < f.y) { ball.pos.y = f.y; if (ball.vel.y < 0) ball.vel.y *= -0.6; }
-            if (ball.pos.y > f.y + f.height) { ball.pos.y = f.y + f.height; if (ball.vel.y > 0) ball.vel.y *= -0.6; }
+            if (events & 4) this.bounceWallSound(ball, 'x');
+            if (events & 8) this.bounceWallSound(ball, 'y');
 
             // Player-ball collision (no owner)
             // Bóng đang bay cao (chuyền bổng) thì không ai chạm được
@@ -1940,6 +1875,146 @@ class Game {
         }
     }
 
+    // Vật lý bóng: dùng Rust/WASM nếu sẵn sàng, nếu không dùng bản JS tương đương.
+    // Trả về bitmask sự kiện: 1=post, 2=bar, 4=wallX, 8=wallY.
+    _stepBallPhysics(ball, dt) {
+        const FS = window.FSChar;
+        if (FS && FS.ready && FS.physicsStep) {
+            const f = this.field;
+            const res = FS.physicsStep({
+                x: ball.pos.x, y: ball.pos.y, vx: ball.vel.x, vy: ball.vel.y,
+                height: ball.height || 0, heightVel: ball.heightVel || 0,
+                radius: ball.radius, dt,
+                fx: f.x, fy: f.y, fw: f.width, fh: f.height,
+                goalHalf: this.goalHeight / 2,
+                barH: this.goalBarHeight || Math.round(this.goalHeight * 0.45),
+                netDepth: this.goalDepth || 34,
+                postR: this.goalPostRadius || 2.1,
+                barHitCd: this._barHitCd || 0, goalBlockTimer: this._goalBlockTimer || 0
+            });
+            ball.pos.x = res.x; ball.pos.y = res.y;
+            ball.vel.x = res.vx; ball.vel.y = res.vy;
+            ball.height = res.height; ball.heightVel = res.heightVel;
+            this._barHitCd = res.barHitCd;
+            this._goalBlockTimer = res.goalBlockTimer;
+            return res.events;
+        }
+        return this._stepBallPhysicsJS(ball, dt);
+    }
+
+    // Bản JS tương đương (fallback khi WASM chưa nạp) — giữ hành vi y hệt bản cũ.
+    _stepBallPhysicsJS(ball, dt) {
+        const f = this.field;
+        const barH = this.goalBarHeight || Math.round(this.goalHeight * 0.45);
+        const netDepth = this.goalDepth || 34;
+        const goalHalf = this.goalHeight / 2;
+        const postR = this.goalPostRadius || 2.1;
+        let events = 0;
+
+        // Friction
+        ball.vel.mul(0.985);
+        ball.vel.mul(0.99);
+
+        // Độ cao bóng bổng
+        if (ball.height > 0 || ball.heightVel > 0) {
+            ball.height += ball.heightVel * dt * 60;
+            ball.heightVel -= 0.42 * dt * 60;
+            if (ball.height <= 0) {
+                ball.height = 0;
+                if (ball.heightVel < -2.5) ball.heightVel = -ball.heightVel * 0.35;
+                else ball.heightVel = 0;
+                ball.vel.mul(0.92);
+            }
+            if (ball.height > 130) { ball.height = 130; ball.heightVel = 0; }
+        }
+
+        // Move
+        ball.pos.x += ball.vel.x * dt * 60;
+        ball.pos.y += ball.vel.y * dt * 60;
+
+        // Stop very slow balls
+        if (ball.vel.mag() < 0.1) ball.vel = new Vector2(0, 0);
+
+        // Cột dọc & xà ngang
+        this._barHitCd = Math.max(0, (this._barHitCd || 0) - dt);
+        this._goalBlockTimer = Math.max(0, (this._goalBlockTimer || 0) - dt);
+        if (this._barHitCd <= 0) {
+            const cz = f.y + f.height / 2;
+            const bR = ball.radius;
+            const centerY3 = bR + ball.height * 0.8;
+            const nearGoalLineL = Math.abs(ball.pos.x - f.x) < bR + postR + 4;
+            const nearGoalLineR = Math.abs(ball.pos.x - (f.x + f.width)) < bR + postR + 4;
+
+            outer: for (const gx of [f.x, f.x + f.width]) {
+                for (const sgn of [-1, 1]) {
+                    const py = cz + sgn * goalHalf;
+                    const dx = ball.pos.x - gx;
+                    const dy = ball.pos.y - py;
+                    const d = Math.hypot(dx, dy);
+                    if (d < bR + postR && centerY3 - bR < barH) {
+                        let nx = d > 0.001 ? dx / d : (gx < f.x + 1 ? 1 : -1);
+                        const ny = d > 0.001 ? dy / d : 0;
+                        if (gx < f.x + 1) nx = Math.abs(nx) || 1;
+                        else nx = -Math.abs(nx) || -1;
+                        ball.pos.x = gx + nx * (bR + postR + 0.6);
+                        ball.pos.y = py + ny * (bR + postR + 0.6);
+                        ball.pos.x = Math.max(f.x + 2, Math.min(f.x + f.width - 2, ball.pos.x));
+                        ball.pos.y = Math.max(f.y + 2, Math.min(f.y + f.height - 2, ball.pos.y));
+                        const vn = ball.vel.x * nx + ball.vel.y * ny;
+                        ball.vel.x = (ball.vel.x - 2 * vn * nx) * 0.68;
+                        ball.vel.y = (ball.vel.y - 2 * vn * ny) * 0.68;
+                        this._barHitCd = 0.22;
+                        this._goalBlockTimer = 0.3;
+                        events |= 1;
+                        break outer;
+                    }
+                }
+                const nearLine = gx < f.x + 1 ? nearGoalLineL : nearGoalLineR;
+                if (nearLine && Math.abs(ball.pos.y - cz) < goalHalf + bR &&
+                    Math.abs(centerY3 - barH) < bR + postR * 0.8) {
+                    const outDir = gx < f.x + 1 ? 1 : -1;
+                    ball.pos.x = gx + outDir * (bR + 10);
+                    ball.vel.x = -ball.vel.x * 0.55;
+                    ball.vel.y *= 0.7;
+                    ball.height = Math.max(1.5, ball.height * 0.55);
+                    ball.heightVel = -Math.max(2.2, Math.abs(ball.heightVel) * 0.5);
+                    this._barHitCd = 0.25;
+                    this._goalBlockTimer = 0.35;
+                    events |= 2;
+                    break outer;
+                }
+            }
+        }
+
+        // Va chạm tường bao
+        const margin = 6;
+        const cz2 = f.y + f.height / 2;
+        const inGoalY = Math.abs(ball.pos.y - cz2) < goalHalf;
+        const overBar = ball.height * 0.8 > barH - ball.radius * 0.5;
+        if (ball.pos.x < f.x + margin) {
+            if (!inGoalY || overBar) { ball.pos.x = f.x + margin; events |= 4; ball.vel.x *= -0.7; }
+        }
+        if (ball.pos.x > f.x + f.width - margin) {
+            if (!inGoalY || overBar) { ball.pos.x = f.x + f.width - margin; events |= 4; ball.vel.x *= -0.7; }
+        }
+        if (ball.pos.y < f.y + margin) { ball.pos.y = f.y + margin; events |= 8; ball.vel.y *= -0.7; }
+        if (ball.pos.y > f.y + f.height - margin) { ball.pos.y = f.y + f.height - margin; events |= 8; ball.vel.y *= -0.7; }
+
+        // Chốt an toàn (vào lưới + biên y)
+        if (ball.pos.x > f.x + f.width + netDepth) {
+            ball.pos.x = f.x + f.width + netDepth;
+            if (ball.vel.x > 0) ball.vel.x *= -0.4;
+        }
+        if (ball.pos.x < f.x - netDepth) {
+            ball.pos.x = f.x - netDepth;
+            if (ball.vel.x < 0) ball.vel.x *= -0.4;
+        }
+        if (ball.pos.y < f.y) { ball.pos.y = f.y; if (ball.vel.y < 0) ball.vel.y *= -0.6; }
+        if (ball.pos.y > f.y + f.height) { ball.pos.y = f.y + f.height; if (ball.vel.y > 0) ball.vel.y *= -0.6; }
+
+        return events;
+    }
+
     // Bóng đập tường bao -> tiếng "thịch" (chỉ khi bóng bay đủ nhanh)
     bounceWallSound(ball, axis) {
         if ((this._wallSoundCd || 0) > 0) return;
@@ -1948,76 +2023,6 @@ class Game {
         this._wallSoundCd = 0.12;
         this.audio.playWall();
         if (speed > 14) this.camera.shake(1.5, 0.08);
-    }
-
-    // ===== Va chạm CỘT DỌC và XÀ NGANG =====
-    // Bóng đập cột/xà sẽ dội ra kèm tiếng "keng" kim loại thay vì vào lưới.
-    checkGoalFrame(dt) {
-        const ball = this.ball;
-        const f = this.field;
-        const cz = f.y + f.height / 2;
-        const goalHalf = this.goalHeight / 2;
-        const postR = this.goalPostRadius || 2.1;
-        const barH = this.goalBarHeight || Math.round(this.goalHeight * 0.45);
-        const bR = ball.radius;
-        this._barHitCd = Math.max(0, (this._barHitCd || 0) - dt);
-        this._goalBlockTimer = Math.max(0, (this._goalBlockTimer || 0) - dt);
-        if (this._barHitCd > 0) return;
-
-        const centerY3 = bR + (ball.height || 0) * 0.8;      // độ cao tâm bóng trong không gian 3D
-        const nearGoalLineL = Math.abs(ball.pos.x - f.x) < bR + postR + 4;
-        const nearGoalLineR = Math.abs(ball.pos.x - (f.x + f.width)) < bR + postR + 4;
-
-        for (const gx of [f.x, f.x + f.width]) {
-            // --- Cột dọc: hai bên mép khẩu độ ---
-            for (const sgn of [-1, 1]) {
-                const py = cz + sgn * goalHalf;
-                const dx = ball.pos.x - gx;
-                const dy = ball.pos.y - py;
-                const d = Math.hypot(dx, dy);
-                // chỉ tính cột ở phần dưới xà
-                if (d < bR + postR && centerY3 - bR < barH) {
-                    let nx = d > 0.001 ? dx / d : (gx < f.x + 1 ? 1 : -1);
-                    const ny = d > 0.001 ? dy / d : 0;
-                    // luôn dội bóng TRỞ LẠI trong sân (tránh bắn ra ngoài biên)
-                    if (gx < f.x + 1) nx = Math.abs(nx) || 1;
-                    else nx = -Math.abs(nx) || -1;
-                    ball.pos.x = gx + nx * (bR + postR + 0.6);
-                    ball.pos.y = py + ny * (bR + postR + 0.6);
-                    ball.pos.x = Math.max(f.x + 2, Math.min(f.x + f.width - 2, ball.pos.x));
-                    ball.pos.y = Math.max(f.y + 2, Math.min(f.y + f.height - 2, ball.pos.y));
-                    const vn = ball.vel.x * nx + ball.vel.y * ny;
-                    ball.vel.x = (ball.vel.x - 2 * vn * nx) * 0.68;
-                    ball.vel.y = (ball.vel.y - 2 * vn * ny) * 0.68;
-                    this.audio.playPost();
-                    this.particles.emit(ball.pos.x, ball.pos.y, '#ffffff', 7, { speed: 6 });
-                    this.camera.shake(3.5, 0.14);
-                    this._barHitCd = 0.22;
-                    this._goalBlockTimer = 0.3;
-                    this._frameHit = 'post';
-                    return;
-                }
-            }
-
-            // --- Xà ngang: bóng bay tới vạch với độ cao đúng tầm xà ---
-            const nearLine = gx < f.x + 1 ? nearGoalLineL : nearGoalLineR;
-            if (nearLine && Math.abs(ball.pos.y - cz) < goalHalf + bR &&
-                Math.abs(centerY3 - barH) < bR + postR * 0.8) {
-                const outDir = gx < f.x + 1 ? 1 : -1;      // đẩy bóng ra khỏi khung thành
-                ball.pos.x = gx + outDir * (bR + 10);
-                ball.vel.x = -ball.vel.x * 0.55;
-                ball.vel.y *= 0.7;
-                ball.height = Math.max(1.5, (ball.height || 0) * 0.55);
-                ball.heightVel = -Math.max(2.2, Math.abs(ball.heightVel || 0) * 0.5);
-                this.audio.playCrossbar();
-                this.particles.emit(ball.pos.x, ball.pos.y, '#ffffff', 9, { speed: 7 });
-                this.camera.shake(4.5, 0.18);
-                this._barHitCd = 0.25;
-                this._goalBlockTimer = 0.35;
-                this._frameHit = 'bar';
-                return;
-            }
-        }
     }
 
     // ============= POSSESSION =============

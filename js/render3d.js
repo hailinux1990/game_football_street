@@ -62,16 +62,16 @@
                 powerPreference: 'high-performance',
                 stencil: false
             });
-            this.renderer.setClearColor(0x0b1020, 1);
+            this.renderer.setClearColor(0x9fd8ff, 1);
             this.renderer.shadowMap.enabled = this.quality !== 'low';
             this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
             this.renderer.outputColorSpace = THREE.SRGBColorSpace;
             this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-            this.renderer.toneMappingExposure = 1.25;
+            this.renderer.toneMappingExposure = 1.1;
 
             // ---- Scene / camera ----
             this.scene = new THREE.Scene();
-            this.scene.fog = new THREE.Fog(0x18213a, 1100, 2600);
+            this.scene.fog = new THREE.Fog(0xd5ecff, 1000, 2800);
             this.camera = new THREE.PerspectiveCamera(58, 16 / 9, 0.5, 5000);
 
             // ---- Trạng thái camera ----
@@ -114,32 +114,33 @@
 
         // ================= ENVIRONMENT =================
         buildSky() {
-            const c = makeCanvas(128, 512);
-            const g = c.getContext('2d');
-            const grad = g.createLinearGradient(0, 0, 0, 512);
-            grad.addColorStop(0.0, '#05070f');
-            grad.addColorStop(0.35, '#0c1428');
-            grad.addColorStop(0.62, '#1b2a4d');
-            grad.addColorStop(0.80, '#3a4266');
-            grad.addColorStop(1.0, '#1a2136');
-            g.fillStyle = grad;
-            g.fillRect(0, 0, 128, 512);
-            // sao
-            for (let i = 0; i < 260; i++) {
-                const y = Math.random() * 300;
-                const a = 0.25 + Math.random() * 0.65;
-                g.fillStyle = 'rgba(255,255,255,' + a.toFixed(2) + ')';
-                g.fillRect(Math.random() * 128, y, 1.2, 1.2);
+            let tex = null;
+            if (window.FSChar && window.FSChar.ready) {
+                try {
+                    const s = window.FSChar.buildSky();
+                    tex = new THREE.DataTexture(s.data, s.width, s.height, THREE.RGBAFormat);
+                    tex.minFilter = THREE.LinearFilter;
+                    tex.magFilter = THREE.LinearFilter;
+                    tex.colorSpace = THREE.SRGBColorSpace;
+                    tex.needsUpdate = true;
+                } catch (e) {
+                    console.error('FSChar.buildSky failed', e);
+                    tex = null;
+                }
             }
-            // ánh sáng thành phố ở chân trời
-            const glow = g.createRadialGradient(64, 470, 4, 64, 470, 150);
-            glow.addColorStop(0, 'rgba(255,180,110,0.35)');
-            glow.addColorStop(1, 'rgba(255,180,110,0)');
-            g.fillStyle = glow;
-            g.fillRect(0, 320, 128, 192);
-
-            const tex = new THREE.CanvasTexture(c);
-            tex.colorSpace = THREE.SRGBColorSpace;
+            if (!tex) {
+                // fallback: bầu trời ban ngày
+                const c = makeCanvas(256, 512);
+                const g = c.getContext('2d');
+                const grad = g.createLinearGradient(0, 0, 0, 512);
+                grad.addColorStop(0.0, '#3d9be9');
+                grad.addColorStop(0.5, '#9fd8ff');
+                grad.addColorStop(1.0, '#eaf6ff');
+                g.fillStyle = grad;
+                g.fillRect(0, 0, 256, 512);
+                tex = new THREE.CanvasTexture(c);
+                tex.colorSpace = THREE.SRGBColorSpace;
+            }
             const sky = new THREE.Mesh(
                 new THREE.SphereGeometry(3000, 32, 20),
                 new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, depthWrite: false, fog: false })
@@ -153,7 +154,7 @@
             // --- Nền nhựa đường ---
             const ac = makeCanvas(256, 256);
             const ag = ac.getContext('2d');
-            ag.fillStyle = '#20232a';
+            ag.fillStyle = '#a89f93';
             ag.fillRect(0, 0, 256, 256);
             for (let i = 0; i < 4000; i++) {
                 const v = 25 + Math.random() * 45;
@@ -210,9 +211,9 @@
 
             // nền cỏ nhân tạo
             const grad = g.createLinearGradient(0, 0, W, H);
-            grad.addColorStop(0, '#2f7d40');
-            grad.addColorStop(0.45, '#276b36');
-            grad.addColorStop(1, '#2b7139');
+            grad.addColorStop(0, '#4fc75a');
+            grad.addColorStop(0.45, '#43b04e');
+            grad.addColorStop(1, '#4fc75a');
             g.fillStyle = grad;
             g.fillRect(0, 0, W, H);
 
@@ -280,9 +281,9 @@
             const g = c.getContext('2d');
             // bê tông
             const grad = g.createLinearGradient(0, 0, 0, 256);
-            grad.addColorStop(0, '#5b6068');
-            grad.addColorStop(0.55, '#4b505a');
-            grad.addColorStop(1, '#33373f');
+            grad.addColorStop(0, '#cbc2b0');
+            grad.addColorStop(0.55, '#bcb2a0');
+            grad.addColorStop(1, '#a89d8c');
             g.fillStyle = grad;
             g.fillRect(0, 0, 1024, 256);
             for (let i = 0; i < 3000; i++) {
@@ -318,7 +319,7 @@
             wallTex.repeat.set(2.2, 1);
 
             const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.92, metalness: 0.02 });
-            const capMat = new THREE.MeshStandardMaterial({ color: 0x7a808c, roughness: 0.8 });
+            const capMat = new THREE.MeshStandardMaterial({ color: 0x9a938a, roughness: 0.8 });
             const H = 18, T = 16;
 
             const addWall = (w, d, x, z, rotY) => {
@@ -351,10 +352,10 @@
             const gap = 44;              // khoảng cách từ đường biên tới hàng ghế đầu
             const BASE_Y = 24;           // hàng ghế đầu cao hơn tường bao để khán giả nhìn thấy
 
-            const seatMat = new THREE.MeshStandardMaterial({ color: 0x242a38, roughness: 0.85 });
-            const stepMat = new THREE.MeshStandardMaterial({ color: 0x1b2130, roughness: 0.9 });
+            const seatMat = new THREE.MeshStandardMaterial({ color: 0x44546b, roughness: 0.85 });
+            const stepMat = new THREE.MeshStandardMaterial({ color: 0x35445a, roughness: 0.9 });
             const roofMat = new THREE.MeshStandardMaterial({
-                color: 0x2c3448, roughness: 0.7, metalness: 0.25,
+                color: 0x51627a, roughness: 0.7, metalness: 0.25,
                 transparent: true, opacity: 0.85, side: THREE.DoubleSide
             });
 
@@ -815,12 +816,12 @@
         buildLights() {
             const P = this.pitch;
 
-            const hemi = new THREE.HemisphereLight(0xa8ccff, 0x35402a, 1.15);
+            const hemi = new THREE.HemisphereLight(0xd4ecff, 0x8fb06a, 1.35);
             this.scene.add(hemi);
 
-            // Đèn chính (đèn pha) chiếu từ trên cao, lệch về phía xa để mặt hướng
+            // Ánh nắng ban ngày chiếu từ trên cao, lệch về phía xa để mặt hướng
             // camera (lưng/ngực cầu thủ) vẫn đủ sáng.
-            const dir = new THREE.DirectionalLight(0xfff4de, 3.1);
+            const dir = new THREE.DirectionalLight(0xfff3d0, 3.4);
             dir.position.set(P.cx - 260, 760, P.cz - 460);
             dir.target.position.set(P.cx, 0, P.cz);
             dir.castShadow = this.quality !== 'low';
@@ -838,14 +839,14 @@
             this.dirLight = dir;
 
             // đèn pha phụ (không đổ bóng)
-            const fill1 = new THREE.PointLight(0xaecbff, 220, 1900, 1.6);
+            const fill1 = new THREE.PointLight(0xdfeaff, 130, 1900, 1.6);
             fill1.position.set(P.x0 - 40, 175, P.z0 - 40);
             this.scene.add(fill1);
-            const fill2 = new THREE.PointLight(0xffd9a8, 220, 1900, 1.6);
+            const fill2 = new THREE.PointLight(0xfff0d0, 130, 1900, 1.6);
             fill2.position.set(P.x1 + 40, 175, P.z1 + 40);
             this.scene.add(fill2);
 
-            const amb = new THREE.AmbientLight(0xffffff, 0.45);
+            const amb = new THREE.AmbientLight(0xffffff, 0.7);
             this.scene.add(amb);
 
             // Đèn phụ đi theo camera: giữ phần thân hướng về người chơi luôn rõ nét
